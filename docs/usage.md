@@ -8,34 +8,32 @@
 
 Linux `amd64` 和 `arm64`：
 
-通过 SSH 登录 VPS，在终端执行下面的命令。浏览器直接打开 [/run](https://sq.yolo2.cc/run)
-会显示使用指南和复制按钮；测速完成后生成的报告链接可以直接用浏览器查看。
+通过 SSH 登录 VPS，在终端执行下面的命令进入中文菜单。测速完成后可以用浏览器打开报告链接。
 
 ```bash
 # bash / zsh
-bash <(curl -fsSL https://sq.yolo2.cc/run)
+bash <(curl -fsSL https://raw.githubusercontent.com/chinahch/speedquality/main/run.sh) -i
 ```
 
 ```bash
 # fish
-curl -fsSL https://sq.yolo2.cc/run | env TERM=xterm bash
+curl -fsSL https://raw.githubusercontent.com/chinahch/speedquality/main/run.sh | bash -s -- -p hb -c ct -v4 -s 100
 ```
 
-也可以直接从 GitHub 获取脚本，适合在帖子中使用 GitHub 链接：
+也可以组合参数直接运行。
 
 ```bash
-bash <(curl -fsSL https://github.com/rtw1248/speedquality/raw/main/run.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/chinahch/speedquality/main/run.sh) -p hb,bj -c '电信、联通' --ip-family both --bandwidth 100
 ```
 
-两种入口的参数相同，均连接 SpeedQuality 平台获取测速节点、下载测速程序并生成报告。
-GitHub 入口也支持在命令末尾添加 `-p hb`、`-s 100`、`-v4` 等参数。
+Fork 连接 SpeedQuality 平台获取测速节点、下载测速程序并生成报告。指定部分运营商时需要平台支持按运营商调度，旧平台仍可使用 `-c all`。
 
 不传参数时，脚本会按当前 SSH 连接来源 IP 所在省份直接测速。检测到其他 SQ 任务或预计流量达到确认门槛时，会额外提示。
 自动识别成功时只在测速摘要中显示省份；需要提示 SSH 来源时，IPv4 使用 `119.98.*.*` 这样的
 脱敏格式，IPv6 隐藏完整地址，方便直接复制终端结果。
 测速档位默认是 `200 Mbps`；IPv4 和 IPv6 默认都检测，服务器只支持其中一种时只测可用的协议。
-需要更换地区、档位或关联报告时，分别使用 `-p`、`-s` 和 `--nq`。
-希望通过菜单选择时，显式添加 `-i`（`--interactive`）；该模式需要可输入的终端。
+使用 `-p` 选择地区、`-c` 选择运营商、`--ip-family` 选择协议，使用 `-s` 或 `--bandwidth` 选择带宽档位。
+`-i`（`--interactive`）需要可输入的终端。菜单依次选择地区、运营商、协议和带宽档位，并可关联报告。
 
 如果未指定 `-p` 且无法识别来源省份，脚本会直接退出并给出可复制的命令：先用 `-l`
 （`--list-provinces`）查看地区代码，再用 `-p hb` 等参数重新运行。
@@ -205,10 +203,12 @@ bash <(curl -fsSL https://sq.yolo2.cc/run) \
 | 参数 | 说明 |
 | --- | --- |
 | `-p, --province VALUE` | `auto`、`bsg`、省份代码、中文省级名称或多个省份，最多 5 个 |
-| `-s, --speed VALUE` | 测速档位和最高速率：`100/200/400` Mbps，默认 `200` |
+| `-c, --carrier VALUE` | 默认 `all`（三网），也可选择 `ct`（电信）、`cu`（联通）、`cm`（移动）或中文名称，支持逗号或顿号多选 |
+| `-s, --speed VALUE`, `--bandwidth VALUE` | 测速档位和最高速率为 `100/200/400` Mbps，默认 `200` |
 | `-v4, --ipv4` | 只测 IPv4 |
 | `-v6, --ipv6` | 只测 IPv6；不能与 `-v4` 同时使用 |
-| `-i, --interactive` | 显式进入手动选择菜单；已传入的参数作为菜单默认值 |
+| `--ip-family VALUE` | `auto`（默认，测所有可用协议）、`v4`、`v6` 或 `both`（必须同时支持 IPv4 和 IPv6） |
+| `-i, --interactive` | 进入手动选择菜单，已传入的参数作为菜单默认值 |
 | `--nq URL` | 绑定已有 NodeQuality 报告 URL 或报告 token |
 | `--sq URL` | 关联1份历史SQ，含本次最多2份；联合链接在终端选择保留项，测速前校验 |
 | `--node ROUTE_KEY` | 精确使用自己的 SQ 节点；不传 `-p` 时采用节点登记省份 |

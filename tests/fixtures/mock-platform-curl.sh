@@ -3,6 +3,7 @@
 set -euo pipefail
 
 output_file=""
+headers_file=""
 url=""
 curl_family=""
 lease_family=""
@@ -31,6 +32,10 @@ while (($#)); do
       ;;
     -o)
       output_file="$2"
+      shift 2
+      ;;
+    -D)
+      headers_file="$2"
       shift 2
       ;;
     -H)
@@ -137,6 +142,10 @@ EOF
     ;;
   */api/session)
     printf 'session %s\n' "$curl_family" >> "$MOCK_PLATFORM_LOG"
+    if [[ -n "$headers_file" && "${MOCK_TASK_SCHEDULER:-}" == 1 &&
+          "$curl_family" != "${MOCK_LEGACY_FAMILY:-}" ]]; then
+      printf 'x-sq-task-scheduler: 1\r\n' > "$headers_file"
+    fi
     if [[ "$curl_family" == "-6" ]]; then
       printf '%s\n' 'ZYXWVUTSRQPONMLKJIHGFEDCBA9876543210v6token' > "$output_file"
     else

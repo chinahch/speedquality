@@ -11,11 +11,11 @@ SpeedQuality（SQ）支持按省份测试电信、联通、移动的延迟和上
 通过SSH登录VPS，在Bash或Zsh终端执行：
 
 ```bash
-bash <(curl -fsSL https://sq.yolo2.cc/run)
+bash <(curl -fsSL https://raw.githubusercontent.com/chinahch/speedquality/main/run.sh) -i
 ```
 
 支持Linux amd64、arm64。默认按SSH来源选择省份，使用200Mbps档位，测试可用的IPv4和IPv6。
-需要自己选择时加`-i`打开菜单，或用`-p`指定省份。
+`-i` 打开中文菜单，可选择省份、运营商、IPv4/IPv6 和带宽档位。去掉 `-i` 可用参数直接运行。
 
 ## 能做什么
 
@@ -30,27 +30,29 @@ bash <(curl -fsSL https://sq.yolo2.cc/run)
 ## 常用命令
 
 ```bash
-# 湖北，100Mbps，只测IPv4
-bash <(curl -fsSL https://sq.yolo2.cc/run) -p hb -s 100 -v4
+# 湖北电信，100 Mbps，只测 IPv4
+bash <(curl -fsSL https://raw.githubusercontent.com/chinahch/speedquality/main/run.sh) -p hb -c ct -v4 --bandwidth 100
 
-# 湖北加北上广
-bash <(curl -fsSL https://sq.yolo2.cc/run) -p hb,bsg
+# 湖北加北上广，联通和移动，要求 IPv4、IPv6 均可用
+bash <(curl -fsSL https://raw.githubusercontent.com/chinahch/speedquality/main/run.sh) -p hb,bsg -c cu,cm --ip-family both -s 200
 
 # 关联已有NodeQuality报告，将链接替换为你的报告地址
-bash <(curl -fsSL https://sq.yolo2.cc/run) --nq https://nodequality.com/r/REPORT_TOKEN
+bash <(curl -fsSL https://raw.githubusercontent.com/chinahch/speedquality/main/run.sh) --nq https://nodequality.com/r/REPORT_TOKEN
 
 # 关联历史SQ；已有两份SQ时，在终端选择保留哪份，只需再测一次
-bash <(curl -fsSL https://sq.yolo2.cc/run) -p hb --sq https://sq.yolo2.cc/r/REPORT_ID
+bash <(curl -fsSL https://raw.githubusercontent.com/chinahch/speedquality/main/run.sh) -p hb --sq https://sq.yolo2.cc/r/REPORT_ID
 ```
 
-`-v6`仅测IPv6，`-i`打开菜单，`-l`查看省份代码，`--help`查看完整帮助。
+`-c` 支持 `ct`（电信）、`cu`（联通）、`cm`（移动）和中文名称，默认 `all`（三网）。`-v6` 仅测 IPv6，`-l` 查看省份代码，`--help` 查看完整帮助。
 经过跳板机或无法识别SSH来源时，用`-p`指定想测的地区。[更多参数与示例](docs/usage.md)
 
 <details>
-<summary>使用GitHub地址运行</summary>
+<summary>克隆后运行</summary>
 
 ```bash
-bash <(curl -fsSL https://github.com/rtw1248/speedquality/raw/main/run.sh)
+git clone https://github.com/chinahch/speedquality.git
+cd speedquality
+bash run.sh -i
 ```
 
 参数相同；仍通过SpeedQuality平台获取节点、下载程序和生成报告。

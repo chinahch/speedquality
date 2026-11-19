@@ -18,6 +18,7 @@ readonly MAX_NODEQUALITY_SNAPSHOT_BYTES=$((256 * 1024))
 readonly NODEQUALITY_USER_AGENT="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/140.0.0.0 Safari/537.36"
 readonly SPEED_DURATION_SECONDS=5
 readonly MAX_SELECTED_PROVINCES=5
+readonly DEFAULT_CARRIERS="ct,cu,cm"
 readonly TEMP_MARKER_NAME=".speedquality-owned"
 
 PROBE_VERSION="${SPEEDQUALITY_PROBE_VERSION:-$DEFAULT_PROBE_VERSION}"
@@ -30,7 +31,9 @@ GEO_API="${SPEEDQUALITY_GEO_API:-$DEFAULT_GEO_API}"
 CACHE_DIR="${SPEEDQUALITY_CACHE_DIR:-${XDG_CACHE_HOME:-${HOME:-/tmp}/.cache}/speedquality}"
 REPORT_BASE="${SPEEDQUALITY_SERVICE_BASE:-${SPEEDQUALITY_REPORT_BASE:-$DEFAULT_REPORT_BASE}}"
 # Direct GitHub runs do not pass through the platform's placeholder injection.
+DIRECT_GITHUB_ENTRY=0
 if [[ "$REPORT_BASE" == "$REPORT_BASE_PLACEHOLDER" ]]; then
+  DIRECT_GITHUB_ENTRY=1
   REPORT_BASE="https://sq.yolo2.cc"
 fi
 PROBE_BASE="${SPEEDQUALITY_PROBE_BASE:-}"
@@ -77,10 +80,13 @@ esac
 REGION_INPUT=""
 SELECTED_POINTS=""
 SELECTED_REGION_CODES=""
+CARRIER_INPUT="all"
+SELECTED_CARRIERS="$DEFAULT_CARRIERS"
 SPEED_MODE="s"
 SPEED_TARGET_MBPS=200
 INTERACTIVE_MODE=0
 IP_FAMILY_SELECTION="auto"
+IP_FAMILY_ARGUMENT=0
 IP_MODE="v4"
 SSH_CLIENT_IP=""
 AUTO_REGION_CODE=""
@@ -139,7 +145,9 @@ die() {
 }
 
 entry_command() {
-  if [[ "$REPORT_BASE" != "$REPORT_BASE_PLACEHOLDER" ]] && validate_https_url "$REPORT_BASE"; then
+  if ((DIRECT_GITHUB_ENTRY == 1)); then
+    printf 'bash <(curl -fsSL https://raw.githubusercontent.com/chinahch/speedquality/main/run.sh)'
+  elif [[ "$REPORT_BASE" != "$REPORT_BASE_PLACEHOLDER" ]] && validate_https_url "$REPORT_BASE"; then
     printf 'bash <(curl -fsSL %s/run)' "${REPORT_BASE%/}"
   else
     printf 'bash run.sh'
@@ -157,10 +165,13 @@ SpeedQuality - 服务器分地区测速与 NodeQuality 结果绑定工具
 
 SpeedQuality 选项:
   -p, --province VALUE    省份：auto、bsg、hb、hb,bj、湖北，北京等，最多 5 个
+  -c, --carrier VALUE     运营商：all（默认）、ct（电信）、cu（联通）、cm（移动），可多选
   -s, --speed VALUE       测速档位及最高速率：100、200、400 Mbps，默认 200
+      --bandwidth VALUE   --speed 的别名
   -v4, --ipv4             仅测试 IPv4；默认自动测试可用的 IPv4 和 IPv6
   -v6, --ipv6             仅测试 IPv6；不能与 -v4 同时使用
-  -i, --interactive       手动选择地区、测速档位和报告关联；默认直接测速
+      --ip-family VALUE   auto、v4、v6、both；both 要求两种协议均可用
+  -i, --interactive       菜单选择地区、运营商、IP 协议、带宽档位和报告关联
       --sq URL            关联历史 SQ；联合链接会在测速前选择保留哪一份，含本次最多 2 份
       --nq URL            关联 NQ；多份候选先校验身份，选择距本次测速时间最近的一份
       --node ROUTE_KEY    精确使用自己的 SQ 节点；不传 -p 时采用节点登记省份
@@ -181,6 +192,7 @@ SpeedQuality 选项:
   $run_command -l
   $run_command -i
   $run_command -p hb -s 200
+  $run_command -p hb,bj -c 电信,联通 --ip-family both --bandwidth 200
   $run_command -p '湖北，北京' -s 100 -v4
   $run_command -p hb -s 100 -v6
   $run_command -p hb --nq https://nodequality.com/r/REPORT_TOKEN
@@ -466,23 +478,52 @@ format_bytes() {
   }'
 }
 
+normalize_carriers() {
+  local input="${1,,}" token carrier matched="," selected=""
+  local -a tokens
+  input="${input//，/,}"
+  input="${input//、/,}"
+  input="${input//[[:space:]]/}"
+  if [[ "$input" == all || "$input" == 三网 ]]; then
+    SELECTED_CARRIERS="${NODE_ROUTE_CARRIER:-$DEFAULT_CARRIERS}"
+    return 0
+  fi
+  [[ -n "$input" && "$input" != ,* && "$input" != *, && "$input" != *,,* ]] || return 1
+  IFS=',' read -r -a tokens <<< "$input"
+  for token in "${tokens[@]}"; do
+    case "$token" in
+      ct|电信|中国电信) carrier=ct ;;
+      cu|联通|中国联通) carrier=cu ;;
+      cm|移动|中国移动) carrier=cm ;;
+      edu|教育网)
+        [[ -n "$NODE_ROUTE_KEY" ]] || return 1
+        carrier=edu
+        ;;
+      *) return 1 ;;
+    esac
+    matched+="$carrier,"
+  done
+  for carrier in ct cu cm edu; do
+    [[ "$matched" == *",$carrier,"* ]] || continue
+    selected="${selected:+$selected,}$carrier"
+  done
+  SELECTED_CARRIERS="$selected"
+}
+
 show_traffic_preflight() {
-  local region_count family_count phase_seconds operator_points
+  local region_count family_count phase_seconds operator_points carrier_count
   local bytes_per_second estimated_bytes answer
 
   region_count=$(LC_ALL=C awk -F',' '{print NF}' <<< "$SELECTED_POINTS")
+  carrier_count=$(LC_ALL=C awk -F',' '{print NF}' <<< "$SELECTED_CARRIERS")
   family_count=$(wc -w <<< "$RUN_FAMILIES")
   phase_seconds=$((SPEED_DURATION_SECONDS + 2))
-  if [[ -n "$NODE_ROUTE_KEY" ]]; then
-    operator_points=1
-  else
-    operator_points=$((region_count * 3))
-  fi
+  operator_points=$((region_count * carrier_count))
   bytes_per_second=$((SPEED_TARGET_MBPS * 1000000 / 8))
   estimated_bytes=$((bytes_per_second * 2 * phase_seconds * operator_points * family_count))
   TRAFFIC_ESTIMATE=$(format_bytes "$estimated_bytes")
 
-  info "测速省份: $SELECTED_POINTS；单线程；速度档位: ${SPEED_TARGET_MBPS} Mbps；IP: ${RUN_FAMILIES// / + }；预计最多约 $TRAFFIC_ESTIMATE"
+  info "测速省份: $SELECTED_POINTS；运营商: $SELECTED_CARRIERS；单线程；速度档位: ${SPEED_TARGET_MBPS} Mbps；IP: ${RUN_FAMILIES// / + }；预计最多约 $TRAFFIC_ESTIMATE"
 
   if ((estimated_bytes >= 10000000000)); then
     alert "当前方案可能消耗大量流量。可通过减少省份、降低 -s/--speed 或用 -v4/-v6 只测一种 IP 类型来降低消耗"
@@ -634,6 +675,38 @@ interactive_region_selection() {
   [[ -n "$REGION_INPUT" ]] || die "无法自动确定地区，请用 -p 指定省份，或重新运行 -i 手动选择"
 }
 
+interactive_ip_selection() {
+  local answer
+  printf '\n%sIP 协议%s\n' "$C_CYAN" "$C_RESET"
+  printf '  1) 自动检测  2) 仅 IPv4  3) 仅 IPv6  4) 同时要求 IPv4 和 IPv6\n'
+  while true; do
+    printf '  请选择 [1/2/3/4，默认 %s]: ' "$IP_FAMILY_SELECTION"
+    IFS= read -r answer || die "已取消手动选择"
+    case "$answer" in
+      '') return ;;
+      1) IP_FAMILY_SELECTION=auto; return ;;
+      2) IP_FAMILY_SELECTION=v4; return ;;
+      3) IP_FAMILY_SELECTION=v6; return ;;
+      4) IP_FAMILY_SELECTION=both; return ;;
+      *) warn "请输入 1、2、3 或 4" ;;
+    esac
+  done
+}
+
+interactive_carrier_selection() {
+  local answer
+  printf '\n%s运营商%s\n' "$C_CYAN" "$C_RESET"
+  printf '  all) 三网  ct) 电信  cu) 联通  cm) 移动\n'
+  while true; do
+    printf '  可用逗号多选 [默认 %s]: ' "$CARRIER_INPUT"
+    IFS= read -r answer || die "已取消手动选择"
+    if normalize_carriers "${answer:-$CARRIER_INPUT}"; then
+      return
+    fi
+    warn "请输入 all、运营商名称或代码，例如 ct,cu"
+  done
+}
+
 interactive_options() {
   local answer display_choice default_speed="$SPEED_TARGET_MBPS"
   printf '\n%s测速档位%s\n' "$C_CYAN" "$C_RESET"
@@ -642,9 +715,10 @@ interactive_options() {
     if ((default_speed > NODE_ROUTE_MAX_MBPS)); then default_speed="$NODE_ROUTE_MAX_MBPS"; fi
   fi
   printf '  1) 100 Mbps\n  2) 200 Mbps\n  3) 400 Mbps\n'
-  printf '  请选择 [1/2/3，默认 %s Mbps]: ' "$default_speed"
+  printf '  请选择 [1/2/3，默认 %s Mbps，0 取消]: ' "$default_speed"
   IFS= read -r answer || die "已取消手动选择"
   case "${answer:-$default_speed}" in
+    0) info "已取消测速"; exit 0 ;;
     1|100) SPEED_TARGET_MBPS=100 ;;
     2|200) SPEED_TARGET_MBPS=200 ;;
     3|400) SPEED_TARGET_MBPS=400 ;;
@@ -671,13 +745,17 @@ prepare_speed_selection() {
   local run_command
 
   if ((INTERACTIVE_MODE == 1)) && [[ ! -t 0 ]]; then
-    die "-i/--interactive 需要可输入的终端；自动运行请去掉 -i，并用 -p、-s、--nq 指定选项"
+    die "-i/--interactive 需要可输入的终端。自动运行请去掉 -i，并用 -p、-c、--ip-family、-s 指定选项"
   fi
   if [[ "${REGION_INPUT,,}" == "auto" ]]; then
     REGION_INPUT=""
   fi
   if [[ -n "$NODE_ROUTE_KEY" ]]; then
+    if ((INTERACTIVE_MODE == 1)); then interactive_ip_selection; fi
     resolve_node_route
+    normalize_carriers "$CARRIER_INPUT"
+    [[ "$SELECTED_CARRIERS" == "$NODE_ROUTE_CARRIER" ]] \
+      || die "--node 登记的运营商为 $NODE_ROUTE_CARRIER，请修改 -c/--carrier 或省略该选项"
     if [[ -z "$REGION_INPUT" ]]; then
       REGION_INPUT="$NODE_ROUTE_REGION"
       info "指定节点登记在 $(region_name "$NODE_ROUTE_REGION") ($NODE_ROUTE_REGION)，已自动采用该省份"
@@ -706,6 +784,10 @@ prepare_speed_selection() {
     fi
 
     normalize_regions "$REGION_INPUT"
+    if ((INTERACTIVE_MODE == 1)); then
+      interactive_carrier_selection
+      interactive_ip_selection
+    fi
   fi
   if ((INTERACTIVE_MODE == 1)); then interactive_options; fi
   if [[ -n "$NODE_ROUTE_KEY" ]]; then
@@ -821,7 +903,7 @@ select_run_families() {
   local server_has_v6=0
 
   case "$IP_FAMILY_SELECTION" in
-    auto)
+    auto|both)
       if has_ipv4_connectivity; then server_has_v4=1; fi
       if has_ipv6_connectivity; then server_has_v6=1; fi
       ;;
@@ -835,6 +917,14 @@ select_run_families() {
 
   RUN_FAMILIES=""
   case "$IP_FAMILY_SELECTION" in
+    both)
+      ((server_has_v4 == 1)) || die "双栈测速需要 IPv4（${IPV4_CONNECTIVITY_ERROR}）"
+      ((server_has_v6 == 1)) || die "双栈测速需要 IPv6（${IPV6_CONNECTIVITY_ERROR}）"
+      if [[ -n "$NODE_ROUTE_KEY" ]] && ((NODE_ROUTE_HAS_V4 != 1 || NODE_ROUTE_HAS_V6 != 1)); then
+        die "指定节点需同时登记 IPv4 和 IPv6 才能使用 --ip-family both"
+      fi
+      RUN_FAMILIES="v4 v6"
+      ;;
     auto)
       if ((server_has_v4 == 1)) && \
           { [[ -z "$NODE_ROUTE_KEY" ]] || ((NODE_ROUTE_HAS_V4 == 1)); }; then
@@ -882,7 +972,20 @@ select_run_families() {
   fi
 }
 
+set_ip_family() {
+  case "$1" in
+    auto|v4|v6|both) ;;
+    *) die "--ip-family 只支持 auto、v4、v6 或 both" ;;
+  esac
+  if ((IP_FAMILY_ARGUMENT == 1)) && [[ "$IP_FAMILY_SELECTION" != "$1" ]]; then
+    die "-v4 与 -v6 不能同时使用，也不能与不同的 --ip-family 值混用"
+  fi
+  IP_FAMILY_ARGUMENT=1
+  IP_FAMILY_SELECTION="$1"
+}
+
 parse_args() {
+  local family
   while (($# > 0)); do
     case "$1" in
       -p|--province)
@@ -894,12 +997,21 @@ parse_args() {
         REGION_INPUT="${1#*=}"
         shift
         ;;
-      -s|--speed)
+      -c|--carrier)
+        require_value "$1" "$#"
+        CARRIER_INPUT="$2"
+        shift 2
+        ;;
+      --carrier=*)
+        CARRIER_INPUT="${1#*=}"
+        shift
+        ;;
+      -s|--speed|--bandwidth)
         require_value "$1" "$#"
         SPEED_TARGET_MBPS="$2"
         shift 2
         ;;
-      --speed=*)
+      --speed=*|--bandwidth=*)
         SPEED_TARGET_MBPS="${1#*=}"
         shift
         ;;
@@ -908,15 +1020,21 @@ parse_args() {
         shift
         ;;
       -v4|--ipv4)
-        [[ "$IP_FAMILY_SELECTION" != "v6" ]] \
-          || die "-v4 与 -v6 不能同时使用"
-        IP_FAMILY_SELECTION="v4"
+        set_ip_family v4
         shift
         ;;
       -v6|--ipv6)
-        [[ "$IP_FAMILY_SELECTION" != "v4" ]] \
-          || die "-v4 与 -v6 不能同时使用"
-        IP_FAMILY_SELECTION="v6"
+        set_ip_family v6
+        shift
+        ;;
+      --ip-family)
+        require_value "$1" "$#"
+        set_ip_family "${2,,}"
+        shift 2
+        ;;
+      --ip-family=*)
+        family="${1#*=}"
+        set_ip_family "${family,,}"
         shift
         ;;
       --nq)
@@ -985,11 +1103,12 @@ parse_args() {
   done
   case "$SPEED_TARGET_MBPS" in
     100|200|400) ;;
-    *) die "-s/--speed 只支持 100、200 或 400 Mbps" ;;
+    *) die "-s/--speed 只支持 100、200 或 400 Mbps，可使用别名 --bandwidth" ;;
   esac
   if [[ -n "$NODE_ROUTE_KEY" && ! "$NODE_ROUTE_KEY" =~ ^sqn_[A-Za-z0-9_-]{24,96}$ ]]; then
     die "--node Route Key 格式无效"
   fi
+  normalize_carriers "$CARRIER_INPUT" || die "无效的 -c/--carrier 运营商，请使用 all、ct、cu、cm 或中文名称（支持逗号多选）"
 }
 
 normalize_nodequality_url() {
@@ -1652,8 +1771,10 @@ request_speed_session_token() {
     --data-urlencode "target_mbps=$SPEED_TARGET_MBPS" \
     "${node_route_args[@]}" \
     "${REPORT_BASE%/}/api/session" -D "$response_file.headers" -o "$response_file" || return 1
-  if [[ -f "$response_file.headers" ]] && LC_ALL=C grep -qi '^x-sq-task-scheduler: 1' "$response_file.headers"; then
+  if [[ -f "$response_file.headers" ]] && LC_ALL=C grep -Eqi $'^x-sq-task-scheduler:[[:blank:]]*1[[:blank:]\r]*$' "$response_file.headers"; then
     TASK_SCHEDULER=1
+  elif [[ -z "$NODE_ROUTE_KEY" && "$SELECTED_CARRIERS" != "$DEFAULT_CARRIERS" ]]; then
+    die "测速服务未在 IPv${curl_family#-} 会话中启用按运营商调度，请更换服务或使用 -c all"
   fi
 }
 
@@ -1827,6 +1948,10 @@ run_speedtest() {
   resolve_probe_binary
   prepare_nodequality_candidates
   create_speed_session
+  if [[ -z "$NODE_ROUTE_KEY" && "$SELECTED_CARRIERS" != "$DEFAULT_CARRIERS" ]] &&
+      { ((TASK_SCHEDULER == 0)) || [[ -n "${SPEEDQUALITY_LEASE_DIR:-}" ]]; }; then
+    die "当前测速会话不支持按运营商调度，请使用 -c all"
+  fi
   SPEED_LOG="$TEMP_DIR/speedquality.log"
   SPEED_DATA_FILE="$TEMP_DIR/speedquality-results.ndjson"
   : > "$SPEED_LOG"
@@ -1844,7 +1969,6 @@ run_speedtest() {
   if ((TASK_SCHEDULER == 1)) && [[ -z "${SPEEDQUALITY_LEASE_DIR:-}" ]]; then
     local token_file_v4="$TEMP_DIR/task-session-v4.txt"
     local token_file_v6="$TEMP_DIR/task-session-v6.txt"
-    local task_carriers="${NODE_ROUTE_CARRIER:-ct,cu,cm}"
     local task_families="${RUN_FAMILIES// /,}"
     task_families="${task_families#,}"
     task_families="${task_families%,}"
@@ -1856,7 +1980,7 @@ run_speedtest() {
     [[ -z "$SESSION_TOKEN_V6" ]] || session_args+=(--session-v6-file "$token_file_v6")
     set +e
     run_probe_logged schedule --base "$REPORT_BASE" --regions "$SELECTED_REGION_CODES" \
-      --names "$SELECTED_POINTS" --families "$task_families" --carriers "$task_carriers" \
+      --names "$SELECTED_POINTS" --families "$task_families" --carriers "$SELECTED_CARRIERS" \
       --speed "$SPEED_TARGET_MBPS" --output "$SPEED_DATA_FILE" \
       --reference-time "$(measurement_epoch)" "${session_args[@]}" "${diagnostic_args[@]}"
     status=$?

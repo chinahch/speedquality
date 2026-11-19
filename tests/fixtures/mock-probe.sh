@@ -11,6 +11,18 @@ if [[ "${1:-}" == "nq-verify" || "${1:-}" == "cache-clean" ]]; then
   exec "${SPEEDQUALITY_NQ_VERIFY_BIN:?}" "$@"
 fi
 
+if [[ "${1:-}" == "schedule" ]]; then
+  printf '%s\n' "$@" > "${MOCK_ARGS_FILE:?}"
+  while (($# > 1)); do
+    if [[ "$1" == "--output" ]]; then
+      printf '{"fixture":"schedule"}\n' > "$2"
+      exit 0
+    fi
+    shift
+  done
+  exit 1
+fi
+
 if [[ -n "${MOCK_PROBE_STARTED_FILE:-}" ]]; then
   printf '%s\n' "$0" > "$MOCK_PROBE_STARTED_FILE"
 fi

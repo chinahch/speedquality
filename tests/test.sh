@@ -291,15 +291,15 @@ test_explicit_interactive_selection() {
   for scenario in defaults override unknown linked; do
     args="$TEST_DIR/interactive-$scenario-args.txt"
     output="$TEST_DIR/interactive-$scenario.out"
-    input=$'\n\n\n'
+    input=$'\n\n\n\n\n'
     geo="$GEO_HUBEI"
     expected_region=hb
     expected_speed=200
     option=-i
     case "$scenario" in
-      override) input=$'bj\n1\n1\n'; expected_region=bj; expected_speed=100 ;;
-      unknown) input=$'hb\n2\n1\n'; geo="$FOREIGN_GEO"; option=--interactive ;;
-      linked) input=$(printf '\n2\n2\n%s\n' "$REPORT_URL"); input+=$'\n' ;;
+      override) input=$'bj\n\n2\n1\n1\n'; expected_region=bj; expected_speed=100 ;;
+      unknown) input=$'hb\n\n\n2\n1\n'; geo="$FOREIGN_GEO"; option=--interactive ;;
+      linked) input=$(printf '\n\n\n2\n2\n%s\n' "$REPORT_URL"); input+=$'\n' ;;
     esac
     printf -v command 'test -t 0 && exec bash %q %q' "$RUNNER" "$option"
     printf '%s' "$input" | report_env TERM=dumb \
@@ -310,6 +310,8 @@ test_explicit_interactive_selection() {
       timeout -k 2s 15s script -qefc "$command" /dev/null >"$output" 2>&1 \
       || fail "显式手动选择未完成: $scenario"
     assert_contains "$output" '测速地区 ['
+    assert_contains "$output" '可用逗号多选'
+    assert_contains "$output" '仅 IPv4'
     assert_not_contains "$output" '1.2.3.4'
     assert_contains "$output" '1.2.*.*'
     assert_contains "$output" '测速档位'
@@ -715,6 +717,46 @@ test_exact_community_node_route() {
   fi
   assert_contains "$TEST_DIR/node-invalid.out" 'Route Key 格式无效'
   pass '--node 精确采用登记省份并校验档位、双栈和单节点流量'
+}
+
+test_carrier_filter_and_explicit_dual_stack() {
+  local mock_bin="$TEST_DIR/carrier-bin" output="$TEST_DIR/carrier.out"
+  local args="$TEST_DIR/carrier-args.txt" platform_log="$TEST_DIR/carrier-platform.log"
+  local -a platform
+  mkdir -p "$mock_bin"
+  ln -s "$FIXTURES/mock-platform-curl.sh" "$mock_bin/curl"
+  platform=(PATH="$mock_bin:$PATH" SPEEDQUALITY_LEASE_DIR= SPEEDQUALITY_SESSION_TOKEN=
+    SPEEDQUALITY_HAS_IPV6=1 MOCK_TASK_SCHEDULER=1 MOCK_ARGS_FILE="$args" MOCK_PLATFORM_LOG="$platform_log")
+
+  report_env "${platform[@]}" bash "$RUNNER" -p hb,bj --carrier='联通、CT, 电信' \
+    --ip-family=both --bandwidth 100 >"$output" 2>&1
+  assert_contains "$output" '运营商: ct,cu'
+  assert_contains "$output" 'IP: v4 + v6；预计最多约 1.40 GB'
+  assert_contains "$output" "分享报告: $REPORT_PAGE"
+  assert_line "$args" schedule
+  assert_line "$args" hb,bj
+  assert_line "$args" ct,cu
+  assert_line "$args" v4,v6
+  assert_line "$args" 100
+  assert_not_contains "$platform_log" 'lease '
+
+  if report_env "${platform[@]}" MOCK_LEGACY_FAMILY=-6 \
+    bash "$RUNNER" -p hb -c cm --ip-family both >"$output" 2>&1; then
+    fail '部分协议缺少按运营商调度时仍开始测速'
+  fi
+  assert_contains "$output" 'IPv6 会话中启用按运营商调度'
+  assert_not_contains "$output" '开始运行'
+
+  if report_env bash "$RUNNER" -p hb --ip-family both >"$output" 2>&1; then
+    fail '双栈模式在缺少 IPv6 时静默降级'
+  fi
+  assert_contains "$output" '双栈测速需要 IPv6'
+
+  if report_env bash "$RUNNER" -p hb -c ct, >"$output" 2>&1; then
+    fail '无效运营商列表被接受'
+  fi
+  assert_contains "$output" '无效的 -c/--carrier'
+  pass '指定运营商、地区、双栈和带宽正确传给调度器，且不会静默扩大测速范围'
 }
 
 test_traffic_estimate_and_measurement() {
@@ -1207,6 +1249,7 @@ test_node_directory_error_is_explained_without_retry
 test_platform_clock_skew
 test_bsg_preset_and_province_limit
 test_exact_community_node_route
+test_carrier_filter_and_explicit_dual_stack
 test_traffic_estimate_and_measurement
 test_chinese_provinces_and_city_rejection
 test_foreign_ssh_requires_manual_region

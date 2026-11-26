@@ -2042,6 +2042,51 @@ run_speedtest() {
   SPEED_TEST_EPOCH=$(measurement_epoch)
 }
 
+route_city_zh() {
+  case "${1,,}" in
+    beijing) printf '北京' ;; tianjin) printf '天津' ;; shijiazhuang) printf '石家庄' ;;
+    taiyuan) printf '太原' ;; hohhot) printf '呼和浩特' ;; shenyang) printf '沈阳' ;;
+    dalian) printf '大连' ;; changchun) printf '长春' ;; harbin) printf '哈尔滨' ;;
+    shanghai) printf '上海' ;; nanjing) printf '南京' ;; wuxi) printf '无锡' ;;
+    suzhou) printf '苏州' ;; hangzhou) printf '杭州' ;; ningbo) printf '宁波' ;;
+    jiaxing) printf '嘉兴' ;; hefei) printf '合肥' ;; wuhu) printf '芜湖' ;;
+    fuzhou) printf '福州' ;; xiamen) printf '厦门' ;; nanchang) printf '南昌' ;;
+    jinan) printf '济南' ;; qingdao) printf '青岛' ;; zhengzhou) printf '郑州' ;;
+    wuhan) printf '武汉' ;; shiyan) printf '十堰' ;; changsha) printf '长沙' ;;
+    guangzhou) printf '广州' ;; shenzhen) printf '深圳' ;; dongguan) printf '东莞' ;;
+    taishan) printf '台山' ;; zhuhai) printf '珠海' ;; foshan) printf '佛山' ;;
+    meikeng) printf '梅坑' ;; nanning) printf '南宁' ;; guilin) printf '桂林' ;;
+    haikou) printf '海口' ;; chongqing) printf '重庆' ;; chengdu) printf '成都' ;;
+    guiyang) printf '贵阳' ;; kunming) printf '昆明' ;; lhasa) printf '拉萨' ;;
+    "xi'an"|xian) printf '西安' ;; lanzhou) printf '兰州' ;; xining) printf '西宁' ;;
+    yinchuan) printf '银川' ;; urumqi) printf '乌鲁木齐' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+route_city_en() {
+  local city="${1%市}"
+  case "$city" in
+    北京) printf 'Beijing' ;; 天津) printf 'Tianjin' ;; 石家庄) printf 'Shijiazhuang' ;;
+    太原) printf 'Taiyuan' ;; 呼和浩特) printf 'Hohhot' ;; 沈阳) printf 'Shenyang' ;;
+    大连) printf 'Dalian' ;; 长春) printf 'Changchun' ;; 哈尔滨) printf 'Harbin' ;;
+    上海) printf 'Shanghai' ;; 南京) printf 'Nanjing' ;; 无锡) printf 'Wuxi' ;;
+    苏州) printf 'Suzhou' ;; 杭州) printf 'Hangzhou' ;; 宁波) printf 'Ningbo' ;;
+    嘉兴) printf 'Jiaxing' ;; 合肥) printf 'Hefei' ;; 芜湖) printf 'Wuhu' ;;
+    福州) printf 'Fuzhou' ;; 厦门) printf 'Xiamen' ;; 南昌) printf 'Nanchang' ;;
+    济南) printf 'Jinan' ;; 青岛) printf 'Qingdao' ;; 郑州) printf 'Zhengzhou' ;;
+    武汉) printf 'Wuhan' ;; 十堰) printf 'Shiyan' ;; 长沙) printf 'Changsha' ;;
+    广州) printf 'Guangzhou' ;; 深圳) printf 'Shenzhen' ;; 东莞) printf 'Dongguan' ;;
+    台山) printf 'Taishan' ;; 珠海) printf 'Zhuhai' ;; 佛山) printf 'Foshan' ;;
+    南宁) printf 'Nanning' ;; 桂林) printf 'Guilin' ;; 海口) printf 'Haikou' ;;
+    重庆) printf 'Chongqing' ;; 成都) printf 'Chengdu' ;; 贵阳) printf 'Guiyang' ;;
+    昆明) printf 'Kunming' ;; 拉萨) printf 'Lhasa' ;; 西安) printf "Xi'an" ;;
+    兰州) printf 'Lanzhou' ;; 西宁) printf 'Xining' ;; 银川) printf 'Yinchuan' ;;
+    乌鲁木齐) printf 'Urumqi' ;;
+    *) return 1 ;;
+  esac
+}
+
 route_city() {
   case "$1" in
     bj) printf 'Beijing' ;; tj) printf 'Tianjin' ;; he) printf 'Shijiazhuang' ;;
@@ -2195,8 +2240,8 @@ route_vps_ipv4() {
 }
 
 route_globalping_create() {
-  local location="$1" target="$2" body response
-  body="{\"type\":\"traceroute\",\"target\":\"$target\",\"locations\":[$location],\"measurementOptions\":{\"protocol\":\"ICMP\"}}"
+  local location="$1" target="$2" protocol="${3:-ICMP}" body response
+  body="{\"type\":\"traceroute\",\"target\":\"$target\",\"locations\":[$location],\"measurementOptions\":{\"protocol\":\"$protocol\"}}"
   response=$(curl --proto '=https' --tlsv1.2 -sS --connect-timeout 5 --max-time 15 \
     -X POST -H 'Content-Type: application/json' --data-binary "$body" \
     "${GLOBALPING_API%/}/measurements" 2>/dev/null || true)
@@ -2214,47 +2259,97 @@ route_globalping_wait() {
   return 1
 }
 
-# Forward path: a public probe on the same carrier, preferably in the tested
-# province, traces back to this server.
+route_globalping_pick() {
+  local file="$1" target="$2" block hops probe_city label fallback_city="" fallback_state=""
+  local -a blocks=() hop_list=()
+  while IFS= read -r block; do
+    [[ -n "$block" ]] || continue
+    blocks+=("$block")
+  done < <(awk -v RS='"probe":\\{' 'NR > 1 { gsub(/\n/, " "); print }' "$file" 2>/dev/null || true)
+  for block in ${blocks[@]+"${blocks[@]}"}; do
+    probe_city=$(grep -oE '"city":"[^"]*"' <<< "$block" | head -n 1 | sed 's/.*:"//; s/"$//' || true)
+    hops=$(grep -oE '"resolvedAddress":"[0-9.]+"' <<< "$block" | sed 's/.*:"//; s/"$//' | grep -vxF -- "$target" || true)
+    hop_list=()
+    read -r -d '' -a hop_list <<< "$hops" || true
+    if ((${#hop_list[@]} == 0)); then
+      if [[ -z "$fallback_state" ]]; then
+        fallback_state="超时"
+        fallback_city="$probe_city"
+      fi
+      continue
+    fi
+    label=$(classify_route_hops "${hop_list[@]}")
+    if [[ -n "$label" ]]; then
+      printf '%s|%s' "$label" "$probe_city"
+      return 0
+    fi
+    fallback_state="未识别"
+    fallback_city="$probe_city"
+  done
+  if [[ -n "$fallback_state" ]]; then
+    printf '%s|%s' "$fallback_state" "$fallback_city"
+    return 1
+  fi
+  printf '超时'
+  return 1
+}
+
+# Forward path: prefer the speedtest node's city, then provincial capital,
+# then any probe on the same carrier. Retry with multiple probes if hops are hidden.
 route_forward_job() {
-  local region="$1" carrier="$2" target="$3" out="$4"
-  local asn city keyword id="" location hops label probe_city file="$4.json"
+  local region="$1" carrier="$2" target="$3" node_city="$4" out="$5"
+  local asn city cap_city keyword id="" location hops label probe_city picked file="$5.json"
   local -a locations=() hop_list=()
   asn=$(route_carrier_asn "$carrier") || return 0
   keyword=$(route_carrier_keyword "$carrier") || return 0
-  city=$(route_city "$region" 2>/dev/null || true)
+  cap_city=$(route_city "$region" 2>/dev/null || true)
+  if [[ -n "$node_city" ]] && city=$(route_city_en "$node_city" 2>/dev/null); then
+    locations+=("{\"country\":\"CN\",\"city\":\"$city\",\"asn\":$asn,\"limit\":1}")
+    locations+=("{\"magic\":\"$city+$keyword\",\"limit\":1}")
+  fi
+  if [[ -n "$cap_city" && "$cap_city" != "${city:-}" ]]; then
+    locations+=("{\"country\":\"CN\",\"city\":\"$cap_city\",\"asn\":$asn,\"limit\":1}")
+    locations+=("{\"magic\":\"$cap_city+$keyword\",\"limit\":1}")
+  fi
+  locations+=("{\"country\":\"CN\",\"asn\":$asn,\"limit\":1}")
   if [[ -n "${SPEEDQUALITY_ROUTE_FIXTURE_DIR:-}" ]]; then
     hops=$(cat -- "$SPEEDQUALITY_ROUTE_FIXTURE_DIR/forward-$region-$carrier.txt" 2>/dev/null || true)
-    probe_city="$city"
-  else
-    if [[ -n "$city" ]]; then
-      locations+=("{\"country\":\"CN\",\"city\":\"$city\",\"asn\":$asn,\"limit\":1}")
-      locations+=("{\"magic\":\"$city+$keyword\",\"limit\":1}")
-    fi
-    locations+=("{\"country\":\"CN\",\"asn\":$asn,\"limit\":1}")
-    for location in "${locations[@]}"; do
-      id=$(route_globalping_create "$location" "$target")
-      [[ -z "$id" ]] || break
-    done
-    if [[ -z "$id" ]]; then
-      printf '无可用探针' > "$out"
-      return 0
-    fi
-    if ! route_globalping_wait "$id" "$file"; then
+    probe_city="${city:-$cap_city}"
+    hops=$(grep -vxF -- "$target" <<< "$hops" || true)
+    read -r -d '' -a hop_list <<< "$hops" || true
+    if ((${#hop_list[@]} == 0)); then
       printf '超时' > "$out"
       return 0
     fi
-    hops=$(grep -oE '"resolvedAddress":"[0-9.]+"' "$file" | sed 's/.*:"//; s/"$//' || true)
-    probe_city=$(grep -oE '"city":"[^"]*"' "$file" | tail -n 1 | sed 's/.*:"//; s/"$//' || true)
+    label=$(classify_route_hops "${hop_list[@]}")
+    printf '%s|%s' "${label:-未识别}" "$probe_city" > "$out"
+    return 0
   fi
-  hops=$(grep -vxF -- "$target" <<< "$hops" || true)
-  read -r -d '' -a hop_list <<< "$hops" || true
-  if ((${#hop_list[@]} == 0)); then
+  for location in "${locations[@]}"; do
+    id=$(route_globalping_create "$location" "$target" "ICMP")
+    [[ -z "$id" ]] || break
+  done
+  if [[ -z "$id" ]]; then
+    printf '无可用探针' > "$out"
+    return 0
+  fi
+  if ! route_globalping_wait "$id" "$file"; then
     printf '超时' > "$out"
     return 0
   fi
-  label=$(classify_route_hops "${hop_list[@]}")
-  printf '%s|%s' "${label:-未识别}" "$probe_city" > "$out"
+  if picked=$(route_globalping_pick "$file" "$target"); then
+    printf '%s' "$picked" > "$out"
+    return 0
+  fi
+  # Single probe hid intermediate hops or timed out; try up to 3 probes on the carrier.
+  id=$(route_globalping_create "{\"country\":\"CN\",\"asn\":$asn,\"limit\":3}" "$target" "ICMP")
+  if [[ -n "$id" ]] && route_globalping_wait "$id" "$file.retry"; then
+    if picked=$(route_globalping_pick "$file.retry" "$target"); then
+      printf '%s' "$picked" > "$out"
+      return 0
+    fi
+  fi
+  printf '%s' "$picked" > "$out"
 }
 
 route_node_ip() {
@@ -2264,6 +2359,17 @@ route_node_ip() {
     [[ "$line" == *"\"region\":{\"code\":\"$region\""* && "$line" == *'"family":"v4"'* ]] || continue
     grep -oE "\"carrier\":\"$carrier\",\"label\":\"[^\"]*\"(,\"node_id\":\"[a-f0-9]+\")?,\"address\":\"[0-9.]+\"" <<< "$line" \
       | sed -n 's/.*"address":"\([0-9.]*\)"$/\1/p' | head -n 1 || true
+    return 0
+  done < "$SPEED_DATA_FILE"
+}
+
+route_node_city() {
+  local region="$1" carrier="$2" line
+  [[ -s "$SPEED_DATA_FILE" ]] || return 0
+  while IFS= read -r line; do
+    [[ "$line" == *"\"region\":{\"code\":\"$region\""* && "$line" == *'"family":"v4"'* ]] || continue
+    grep -oE "\"city\":\"[^\"]+\"[^}]*\},\"node_used\":[^,]+,\"carrier\":\"$carrier\"" <<< "$line" \
+      | sed -n 's/.*"city":"\([^"]*\)".*/\1/p' | head -n 1 || true
     return 0
   done < "$SPEED_DATA_FILE"
 }
@@ -2284,7 +2390,7 @@ route_display() {
   fi
   value=$(<"$file")
   label="${value%%|*}"
-  if [[ "$value" == *"|"* ]]; then city="${value#*|}"; fi
+  if [[ "$value" == *"|"* ]]; then city=$(route_city_zh "${value#*|}"; ); fi
   if [[ -n "$city" ]]; then printf '%s (%s)' "$label" "$city"; else printf '%s' "$label"; fi
 }
 
@@ -2318,7 +2424,7 @@ print_route_table() {
 }
 
 run_route_check() {
-  local dir="$TEMP_DIR/route" vps_ip="" region carrier node_ip pid
+  local dir="$TEMP_DIR/route" vps_ip="" region carrier node_ip node_city pid
   local -a regions carriers
   ((ROUTE_CHECK == 1)) || return 0
   if [[ " $RUN_FAMILIES " != *" v4 "* ]]; then
@@ -2335,7 +2441,8 @@ run_route_check() {
     for carrier in "${carriers[@]}"; do
       [[ "$carrier" =~ ^(ct|cu|cm)$ ]] || continue
       if [[ -n "$vps_ip" ]]; then
-        route_forward_job "$region" "$carrier" "$vps_ip" "$dir/fwd-$region-$carrier" &
+        node_city=$(route_node_city "$region" "$carrier")
+        route_forward_job "$region" "$carrier" "$vps_ip" "$node_city" "$dir/fwd-$region-$carrier" &
         ROUTE_PIDS+=("$!")
       fi
       node_ip=$(route_node_ip "$region" "$carrier")

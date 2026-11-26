@@ -771,9 +771,9 @@ test_route_check_labels() {
   report_env SPEEDQUALITY_ROUTE_CHECK=1 SPEEDQUALITY_ROUTE_FIXTURE_DIR="$dir" \
     bash "$RUNNER" -p hb >"$output" 2>&1
   assert_contains "$output" '湖北 去程/回程线路（IPv4）'
-  assert_contains "$output" 'CN2 GT (Wuhan)'
-  assert_contains "$output" '9929 (Wuhan)'
-  assert_contains "$output" 'CMI (Wuhan)'
+  assert_contains "$output" 'CN2 GT (武汉)'
+  assert_contains "$output" '9929 (武汉)'
+  assert_contains "$output" 'CMI (武汉)'
   assert_contains "$output" 'CN2 GIA'
   assert_contains "$output" "分享报告: $REPORT_PAGE"
 

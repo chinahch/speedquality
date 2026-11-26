@@ -290,14 +290,14 @@ bash <(curl -fsSL https://sq.yolo2.cc/run) --list-provinces
 ```text
 四川 去程/回程线路（IPv4）
     运营商    去程                            回程
-    电信      CN2 GIA (Chengdu)               CN2 GIA
-    联通      9929 (Chengdu)                  4837
-    移动      CMI (Chengdu)                   CMIN2
+    电信      CN2 GIA (成都)                  CN2 GIA
+    联通      9929 (成都)                     4837
+    移动      CMI (成都)                      CMIN2
 ```
 
 - **回程**：本机对本次实际测速节点执行 `traceroute`（没有时依次使用 `tracepath`、`ping -t`）。
-- **去程**：通过 [Globalping](https://globalping.io) 公共探针，从同运营商探针跟踪到本机，优先选测速省份省会，
-  没有时退回同运营商的其他城市，括号内为实际探针城市。
+- **去程**：通过 [Globalping](https://globalping.io) 公共探针，按 `测速节点城市 → 省会 → 全国同运营商` 的顺序
+  从同运营商探针跟踪到本机，括号内为实际探针城市；若首个探针屏蔽中间跳导致无法识别，会自动换用同运营商多个探针重试一次。
 - 可识别 `CN2 GIA`、`CN2 GT`、`163`、`9929`、`10099`、`4837`、`CMIN2`、`CMI`、`CMNET`。按骨干网 IP 段判断，
   中间节点屏蔽 ICMP 时可能显示“未识别”或“超时”。
 - 线路结果只显示在终端，分享网页仍以官方平台的测速表格为准。加 `--no-route` 可跳过，约节省 20～45 秒。

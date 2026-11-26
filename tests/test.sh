@@ -27,6 +27,8 @@ MARKDOWN_TIME_RECORD="$TEST_DIR/markdown-time-record.json"
 TOO_MANY_RECORD="$TEST_DIR/too-many-record.json"
 FOREIGN_GEO="$TEST_DIR/geo-foreign.json"
 MOCK_CURL="$ROOT_DIR/tests/fixtures/mock-curl.sh"
+# Route detection reaches public probes; only the dedicated fixture test enables it.
+export SPEEDQUALITY_ROUTE_CHECK=0
 
 cleanup() {
   if [[ "${KEEP_TEST_DIR:-0}" == "1" ]]; then
@@ -759,6 +761,28 @@ test_carrier_filter_and_explicit_dual_stack() {
   pass '指定运营商、地区、双栈和带宽正确传给调度器，且不会静默扩大测速范围'
 }
 
+test_route_check_labels() {
+  local dir="$TEST_DIR/route-fixtures" output="$TEST_DIR/route.out"
+  mkdir -p "$dir"
+  printf '%s\n' 10.0.0.1 202.97.1.1 59.43.2.2 203.0.113.10 > "$dir/forward-hb-ct.txt"
+  printf '%s\n' 100.64.0.1 219.158.3.34 218.105.2.2 > "$dir/forward-hb-cu.txt"
+  printf '%s\n' 221.183.137.182 223.120.13.177 223.119.66.102 > "$dir/forward-hb-cm.txt"
+  printf '%s\n' 10.0.0.1 59.43.2.2 1.2.3.4 > "$dir/return-1.2.3.4.txt"
+  report_env SPEEDQUALITY_ROUTE_CHECK=1 SPEEDQUALITY_ROUTE_FIXTURE_DIR="$dir" \
+    bash "$RUNNER" -p hb >"$output" 2>&1
+  assert_contains "$output" '湖北 去程/回程线路（IPv4）'
+  assert_contains "$output" 'CN2 GT (Wuhan)'
+  assert_contains "$output" '9929 (Wuhan)'
+  assert_contains "$output" 'CMI (Wuhan)'
+  assert_contains "$output" 'CN2 GIA'
+  assert_contains "$output" "分享报告: $REPORT_PAGE"
+
+  report_env SPEEDQUALITY_ROUTE_CHECK=1 SPEEDQUALITY_ROUTE_FIXTURE_DIR="$dir" \
+    bash "$RUNNER" -p hb --no-route >"$output" 2>&1
+  assert_not_contains "$output" '去程/回程线路'
+  pass '按测速省份识别三网去程与回程线路，--no-route 可跳过'
+}
+
 test_traffic_estimate_and_measurement() {
   local netdev="$TEST_DIR/netdev"
   local output="$TEST_DIR/traffic.out"
@@ -1250,6 +1274,7 @@ test_platform_clock_skew
 test_bsg_preset_and_province_limit
 test_exact_community_node_route
 test_carrier_filter_and_explicit_dual_stack
+test_route_check_labels
 test_traffic_estimate_and_measurement
 test_chinese_provinces_and_city_rejection
 test_foreign_ssh_requires_manual_region

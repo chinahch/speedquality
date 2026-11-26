@@ -81,7 +81,7 @@ if [[ "$family" == "${MOCK_FAILED_FAMILY:-}" ]]; then
   upload_bytes="0"
   upload_display="失败"
 fi
-printf '{"version":1,"lease_id":"lease_mock_%s_%s","started_at":%s,"completed_at":%s,"region":{"code":"%s","name":"%s"},"family":"%s","duration_seconds":5,"target_mbps":%s,"modes":["s"],"results":[{"carrier":"ct","label":"%s电信","node_id":"0123456789abcdef0123456789abcdef","latency_ms":8.25,"status":"%s","error":"%s","single":{"download_mbps":199.20,"upload_mbps":%s,"download_bytes":124500000,"upload_bytes":%s}}]}\n' \
+printf '{"version":1,"lease_id":"lease_mock_%s_%s","started_at":%s,"completed_at":%s,"region":{"code":"%s","name":"%s"},"family":"%s","duration_seconds":5,"target_mbps":%s,"modes":["s"],"results":[{"carrier":"ct","label":"%s电信","node_id":"0123456789abcdef0123456789abcdef","address":"1.2.3.4","latency_ms":8.25,"status":"%s","error":"%s","single":{"download_mbps":199.20,"upload_mbps":%s,"download_bytes":124500000,"upload_bytes":%s}}]}\n' \
   "$region" "$family" "$now" "$now" "$region" "$region_name" "$family" "$target_mbps" "$region_name" \
   "$status" "$error" "$upload_mbps" "$upload_bytes" > "$output"
 

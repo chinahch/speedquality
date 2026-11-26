@@ -100,6 +100,9 @@ LEASE_ERROR_CODE=""
 LEASE_ERROR_MESSAGE=""
 LEASE_ERROR_RETRYABLE=1
 TASK_SCHEDULER=0
+ROUTE_CHECK="${SPEEDQUALITY_ROUTE_CHECK:-1}"
+GLOBALPING_API="${SPEEDQUALITY_GLOBALPING_API:-https://api.globalping.io/v1}"
+declare -a ROUTE_PIDS=()
 
 SESSION_TOKEN=""
 SESSION_TOKEN_V4=""
@@ -176,6 +179,7 @@ SpeedQuality 选项:
       --nq URL            关联 NQ；多份候选先校验身份，选择距本次测速时间最近的一份
       --node ROUTE_KEY    精确使用自己的 SQ 节点；不传 -p 时采用节点登记省份
       --allow-parallel    检测到其他 SQ 任务时直接继续，仍受平台并发限制
+      --no-route          跳过去程/回程线路识别（CN2 GIA/GT、9929、10099、CMI、CMIN2 等）
   -l, --list-provinces    显示支持的省份代码
   -h, --help              显示帮助
       --version           显示脚本和探针版本
@@ -204,6 +208,10 @@ EOF
 cleanup() {
   [[ "$BASHPID" == "$RUN_PID" ]] || return 0
   trap '' INT TERM HUP
+  local route_pid
+  for route_pid in ${ROUTE_PIDS[@]+"${ROUTE_PIDS[@]}"}; do
+    kill -TERM "$route_pid" 2>/dev/null || true
+  done
   if [[ -n "$PROBE_PID" ]]; then
     kill -TERM "$PROBE_PID" 2>/dev/null || true
     wait "$PROBE_PID" 2>/dev/null || true
@@ -1073,6 +1081,10 @@ parse_args() {
         ;;
       --allow-parallel)
         ALLOW_PARALLEL=1
+        shift
+        ;;
+      --no-route)
+        ROUTE_CHECK=0
         shift
         ;;
       --nodequality|--nodequality=*|--with-nodequality|--nodequality-arg|--nodequality-arg=*|--max-time-gap|--max-time-gap=*|--result|--result=*|--no-result-file|--speed-result|--speed-result=*)
@@ -2030,6 +2042,320 @@ run_speedtest() {
   SPEED_TEST_EPOCH=$(measurement_epoch)
 }
 
+route_city() {
+  case "$1" in
+    bj) printf 'Beijing' ;; tj) printf 'Tianjin' ;; he) printf 'Shijiazhuang' ;;
+    sx) printf 'Taiyuan' ;; nm) printf 'Hohhot' ;; ln) printf 'Shenyang' ;;
+    jl) printf 'Changchun' ;; hl) printf 'Harbin' ;; sh) printf 'Shanghai' ;;
+    js) printf 'Nanjing' ;; zj) printf 'Hangzhou' ;; ah) printf 'Hefei' ;;
+    fj) printf 'Fuzhou' ;; jx) printf 'Nanchang' ;; sd) printf 'Jinan' ;;
+    ha) printf 'Zhengzhou' ;; hb) printf 'Wuhan' ;; hn) printf 'Changsha' ;;
+    gd) printf 'Guangzhou' ;; gx) printf 'Nanning' ;; hi) printf 'Haikou' ;;
+    cq) printf 'Chongqing' ;; sc) printf 'Chengdu' ;; gz) printf 'Guiyang' ;;
+    yn) printf 'Kunming' ;; xz) printf 'Lhasa' ;; sn) printf "Xi'an" ;;
+    gs) printf 'Lanzhou' ;; qh) printf 'Xining' ;; nx) printf 'Yinchuan' ;;
+    xj) printf 'Urumqi' ;;
+    *) return 1 ;;
+  esac
+}
+
+route_carrier_asn() {
+  case "$1" in
+    ct) printf '4134' ;; cu) printf '4837' ;; cm) printf '9808' ;;
+    *) return 1 ;;
+  esac
+}
+
+route_carrier_keyword() {
+  case "$1" in
+    ct) printf 'China Telecom' ;; cu) printf 'China Unicom' ;; cm) printf 'China Mobile' ;;
+    *) return 1 ;;
+  esac
+}
+
+route_carrier_name() {
+  case "$1" in
+    ct) printf '电信' ;; cu) printf '联通' ;; cm) printf '移动' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# Classify a hop list by well-known backbone prefixes. Order matters: premium
+# networks win over the ordinary backbone that often appears beside them.
+classify_route_hops() {
+  local ip a b c
+  local cn2=0 ct163=0 cu9929=0 cu10099=0 cu4837=0 cmin2=0 cmi=0 cmnet=0
+  for ip in "$@"; do
+    IFS=. read -r a b c _ <<< "$ip"
+    [[ "$a" =~ ^[0-9]+$ && "$b" =~ ^[0-9]+$ && "$c" =~ ^[0-9]+$ ]] || continue
+    case "$a.$b" in
+      59.43) cn2=1 ;;
+      202.97) ct163=1 ;;
+      218.105|210.51) cu9929=1 ;;
+      210.14|210.82) if ((c >= 192)); then cu9929=1; fi ;;
+      210.52) if ((c >= 64 && c <= 127)); then cu9929=1; fi ;;
+      219.158) cu4837=1 ;;
+      43.252|162.219) cu10099=1 ;;
+      103.1) if ((c == 66 || c == 67)); then cu10099=1; fi ;;
+      118.26) if ((c >= 145 && c <= 158)); then cu10099=1; fi ;;
+      202.77) if ((c >= 16 && c <= 23)); then cu10099=1; fi ;;
+      203.160) if ((c >= 64 && c <= 95)); then cu10099=1; fi ;;
+      223.118|223.119|223.121) cmi=1 ;;
+      223.120) if ((c >= 128)); then cmin2=1; else cmi=1; fi ;;
+      221.183|221.176) cmnet=1 ;;
+    esac
+  done
+  if ((cn2 == 1)); then
+    if ((ct163 == 1)); then printf 'CN2 GT'; else printf 'CN2 GIA'; fi
+  elif ((cu9929 == 1)); then printf '9929'
+  elif ((cu10099 == 1)); then printf '10099'
+  elif ((cmin2 == 1)); then printf 'CMIN2'
+  elif ((cmi == 1)); then printf 'CMI'
+  elif ((ct163 == 1)); then printf '163'
+  elif ((cu4837 == 1)); then printf '4837'
+  elif ((cmnet == 1)); then printf 'CMNET'
+  fi
+}
+
+route_timeout() {
+  local seconds="$1"
+  shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$seconds" "$@"
+  else
+    "$@"
+  fi
+}
+
+route_trace_hops() {
+  local ip="$1" ttl output hop hops="" misses=0
+  if [[ -n "${SPEEDQUALITY_ROUTE_FIXTURE_DIR:-}" ]]; then
+    cat -- "$SPEEDQUALITY_ROUTE_FIXTURE_DIR/return-$ip.txt" 2>/dev/null || true
+    return 0
+  fi
+  if command -v traceroute >/dev/null 2>&1; then
+    route_timeout 45 traceroute -n -q 1 -w 1 -m 30 "$ip" 2>/dev/null \
+      | awk 'NR > 1 && $2 ~ /^[0-9.]+$/ {print $2}' || true
+    return 0
+  fi
+  if command -v tracepath >/dev/null 2>&1; then
+    route_timeout 45 tracepath -n -m 30 "$ip" 2>/dev/null \
+      | awk '$2 ~ /^[0-9.]+$/ {print $2}' || true
+    return 0
+  fi
+  command -v ping >/dev/null 2>&1 || return 0
+  for ((ttl = 1; ttl <= 30 && misses < 8; ttl++)); do
+    output=$(route_timeout 3 ping -n -c 1 -W 1 -t "$ttl" "$ip" 2>&1 || true)
+    if [[ "$output" == *"bytes from"* ]]; then
+      hops+="$ip"$'\n'
+      break
+    fi
+    hop=$(grep -oE '[Ff]rom [0-9]+(\.[0-9]+){3}' <<< "$output" | head -n 1 | awk '{print $2}' || true)
+    if [[ -n "$hop" ]]; then
+      hops+="$hop"$'\n'
+      misses=0
+    else
+      misses=$((misses + 1))
+    fi
+  done
+  printf '%s' "$hops"
+}
+
+route_return_job() {
+  local ip="$1" out="$2" hops label
+  local -a hop_list=()
+  hops=$(route_trace_hops "$ip" | grep -vxF -- "$ip" || true)
+  read -r -d '' -a hop_list <<< "$hops" || true
+  if ((${#hop_list[@]} == 0)); then
+    printf '超时' > "$out"
+    return 0
+  fi
+  label=$(classify_route_hops "${hop_list[@]}")
+  printf '%s' "${label:-未识别}" > "$out"
+}
+
+route_vps_ipv4() {
+  local response="$TEMP_DIR/route/vps-ip.json" ip=""
+  if [[ -n "${SPEEDQUALITY_ROUTE_FIXTURE_DIR:-}" ]]; then
+    printf '203.0.113.10\n'
+    return 0
+  fi
+  if validate_https_url "$REPORT_BASE" && curl -4 --proto '=https' --tlsv1.2 -fsS \
+      --connect-timeout 5 --max-time 10 "${REPORT_BASE%/}/api/nodes/detect" \
+      -o "$response" 2>/dev/null; then
+    ip=$(json_string_field "$response" address)
+  fi
+  if [[ ! "$ip" =~ ^[0-9]+(\.[0-9]+){3}$ ]] && validate_https_url "$GEO_API" && \
+      curl -4 --proto '=https' --tlsv1.2 -fsS --connect-timeout 5 --max-time 10 \
+      "${GEO_API%/}/" -o "$response" 2>/dev/null; then
+    ip=$(json_string_field "$response" ip)
+  fi
+  [[ "$ip" =~ ^[0-9]+(\.[0-9]+){3}$ ]] || return 1
+  printf '%s\n' "$ip"
+}
+
+route_globalping_create() {
+  local location="$1" target="$2" body response
+  body="{\"type\":\"traceroute\",\"target\":\"$target\",\"locations\":[$location],\"measurementOptions\":{\"protocol\":\"ICMP\"}}"
+  response=$(curl --proto '=https' --tlsv1.2 -sS --connect-timeout 5 --max-time 15 \
+    -X POST -H 'Content-Type: application/json' --data-binary "$body" \
+    "${GLOBALPING_API%/}/measurements" 2>/dev/null || true)
+  sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9]*\)".*/\1/p' <<< "$response" | head -n 1
+}
+
+route_globalping_wait() {
+  local id="$1" out="$2" attempt
+  for ((attempt = 0; attempt < 15; attempt++)); do
+    sleep 2
+    curl --proto '=https' --tlsv1.2 -fsS --connect-timeout 5 --max-time 10 \
+      "${GLOBALPING_API%/}/measurements/$id" -o "$out" 2>/dev/null || continue
+    grep -q '"status":"in-progress"' "$out" || return 0
+  done
+  return 1
+}
+
+# Forward path: a public probe on the same carrier, preferably in the tested
+# province, traces back to this server.
+route_forward_job() {
+  local region="$1" carrier="$2" target="$3" out="$4"
+  local asn city keyword id="" location hops label probe_city file="$4.json"
+  local -a locations=() hop_list=()
+  asn=$(route_carrier_asn "$carrier") || return 0
+  keyword=$(route_carrier_keyword "$carrier") || return 0
+  city=$(route_city "$region" 2>/dev/null || true)
+  if [[ -n "${SPEEDQUALITY_ROUTE_FIXTURE_DIR:-}" ]]; then
+    hops=$(cat -- "$SPEEDQUALITY_ROUTE_FIXTURE_DIR/forward-$region-$carrier.txt" 2>/dev/null || true)
+    probe_city="$city"
+  else
+    if [[ -n "$city" ]]; then
+      locations+=("{\"country\":\"CN\",\"city\":\"$city\",\"asn\":$asn,\"limit\":1}")
+      locations+=("{\"magic\":\"$city+$keyword\",\"limit\":1}")
+    fi
+    locations+=("{\"country\":\"CN\",\"asn\":$asn,\"limit\":1}")
+    for location in "${locations[@]}"; do
+      id=$(route_globalping_create "$location" "$target")
+      [[ -z "$id" ]] || break
+    done
+    if [[ -z "$id" ]]; then
+      printf '无可用探针' > "$out"
+      return 0
+    fi
+    if ! route_globalping_wait "$id" "$file"; then
+      printf '超时' > "$out"
+      return 0
+    fi
+    hops=$(grep -oE '"resolvedAddress":"[0-9.]+"' "$file" | sed 's/.*:"//; s/"$//' || true)
+    probe_city=$(grep -oE '"city":"[^"]*"' "$file" | tail -n 1 | sed 's/.*:"//; s/"$//' || true)
+  fi
+  hops=$(grep -vxF -- "$target" <<< "$hops" || true)
+  read -r -d '' -a hop_list <<< "$hops" || true
+  if ((${#hop_list[@]} == 0)); then
+    printf '超时' > "$out"
+    return 0
+  fi
+  label=$(classify_route_hops "${hop_list[@]}")
+  printf '%s|%s' "${label:-未识别}" "$probe_city" > "$out"
+}
+
+route_node_ip() {
+  local region="$1" carrier="$2" line
+  [[ -s "$SPEED_DATA_FILE" ]] || return 0
+  while IFS= read -r line; do
+    [[ "$line" == *"\"region\":{\"code\":\"$region\""* && "$line" == *'"family":"v4"'* ]] || continue
+    grep -oE "\"carrier\":\"$carrier\",\"label\":\"[^\"]*\"(,\"node_id\":\"[a-f0-9]+\")?,\"address\":\"[0-9.]+\"" <<< "$line" \
+      | sed -n 's/.*"address":"\([0-9.]*\)"$/\1/p' | head -n 1 || true
+    return 0
+  done < "$SPEED_DATA_FILE"
+}
+
+route_cell() {
+  local text="$1" width="$2" bytes nonascii display
+  bytes=$(printf '%s' "$text" | LC_ALL=C wc -c)
+  nonascii=$(printf '%s' "$text" | LC_ALL=C tr -d ' -~' | LC_ALL=C wc -c)
+  display=$((bytes - nonascii + nonascii * 2 / 3))
+  printf '%s%*s' "$text" "$((width > display ? width - display : 0))" ''
+}
+
+route_display() {
+  local file="$1" value label city=""
+  if [[ ! -s "$file" ]]; then
+    printf -- '-'
+    return 0
+  fi
+  value=$(<"$file")
+  label="${value%%|*}"
+  if [[ "$value" == *"|"* ]]; then city="${value#*|}"; fi
+  if [[ -n "$city" ]]; then printf '%s (%s)' "$label" "$city"; else printf '%s' "$label"; fi
+}
+
+route_color() {
+  case "${1%% (*}" in
+    "CN2 GIA"|9929|CMIN2) printf '%s' "$C_GREEN" ;;
+    "CN2 GT"|10099|CMI) printf '%s' "$C_YELLOW" ;;
+    *) printf '' ;;
+  esac
+}
+
+print_route_table() {
+  local dir="$1" region carrier forward back
+  local -a regions carriers
+  IFS=',' read -r -a regions <<< "$SELECTED_REGION_CODES"
+  IFS=',' read -r -a carriers <<< "$SELECTED_CARRIERS"
+  for region in "${regions[@]}"; do
+    printf '\n%s%s 去程/回程线路（IPv4）%s\n' "$C_CYAN" "$(region_name "$region")" "$C_RESET"
+    printf '    %s%s%s回程%s\n' "$C_CYAN" "$(route_cell '运营商' 10)" "$(route_cell '去程' 32)" "$C_RESET"
+    for carrier in "${carriers[@]}"; do
+      [[ "$carrier" =~ ^(ct|cu|cm)$ ]] || continue
+      forward=$(route_display "$dir/fwd-$region-$carrier")
+      back=$(route_display "$dir/ret-$region-$carrier")
+      printf '    %s%s%s%s%s%s%s\n' "$(route_cell "$(route_carrier_name "$carrier")" 10)" \
+        "$(route_color "$forward")" "$(route_cell "$forward" 32)" "$C_RESET" \
+        "$(route_color "$back")" "$back" "$C_RESET"
+    done
+  done
+  printf '  去程：国内同运营商公共探针（Globalping，括号内为探针城市）→ 本机\n'
+  printf '  回程：本机 → 本次实际测速节点\n'
+}
+
+run_route_check() {
+  local dir="$TEMP_DIR/route" vps_ip="" region carrier node_ip pid
+  local -a regions carriers
+  ((ROUTE_CHECK == 1)) || return 0
+  if [[ " $RUN_FAMILIES " != *" v4 "* ]]; then
+    info "去程/回程线路识别目前仅支持 IPv4，已跳过"
+    return 0
+  fi
+  mkdir -p "$dir"
+  IFS=',' read -r -a regions <<< "$SELECTED_REGION_CODES"
+  IFS=',' read -r -a carriers <<< "$SELECTED_CARRIERS"
+  info "正在识别去程/回程线路（CN2/9929/CMI 等），约需 20～45 秒；加 --no-route 可跳过"
+  vps_ip=$(route_vps_ipv4 || true)
+  [[ -n "$vps_ip" ]] || warn "无法获取本机公网 IPv4，跳过去程检测"
+  for region in "${regions[@]}"; do
+    for carrier in "${carriers[@]}"; do
+      [[ "$carrier" =~ ^(ct|cu|cm)$ ]] || continue
+      if [[ -n "$vps_ip" ]]; then
+        route_forward_job "$region" "$carrier" "$vps_ip" "$dir/fwd-$region-$carrier" &
+        ROUTE_PIDS+=("$!")
+      fi
+      node_ip=$(route_node_ip "$region" "$carrier")
+      if [[ -n "$node_ip" ]]; then
+        route_return_job "$node_ip" "$dir/ret-$region-$carrier" &
+        ROUTE_PIDS+=("$!")
+      fi
+    done
+  done
+  for pid in ${ROUTE_PIDS[@]+"${ROUTE_PIDS[@]}"}; do
+    wait "$pid" 2>/dev/null || true
+  done
+  ROUTE_PIDS=()
+  if [[ -n "$SPEED_LOG" ]]; then
+    print_route_table "$dir" | tee -a "$SPEED_LOG"
+  else
+    print_route_table "$dir"
+  fi
+}
+
 clean_log() {
   local source="$1"
   LC_ALL=C tr '\r' '\n' < "$source" \
@@ -2182,6 +2508,7 @@ main() {
 
   prepare_platform_time
   run_speedtest
+  run_route_check
 
   select_nodequality_candidate
 

@@ -2,9 +2,9 @@
 
 set -Eeuo pipefail
 
-readonly SPEEDQUALITY_VERSION="1.7.2"
+readonly SPEEDQUALITY_VERSION="1.7.3"
 # Keep direct GitHub runs in sync with the signed release and deployed platform.
-readonly FALLBACK_PROBE_VERSION="v1.7.2"
+readonly FALLBACK_PROBE_VERSION="v1.7.3"
 readonly DEFAULT_PROBE_VERSION="__SPEEDQUALITY_PROBE_VERSION__"
 readonly PROBE_VERSION_PLACEHOLDER="__SPEEDQUALITY_""PROBE_VERSION__"
 readonly DEFAULT_NQ_BINDING_ENABLED="__SPEEDQUALITY_NQ_BINDING_ENABLED__"
@@ -21,8 +21,14 @@ readonly MAX_SELECTED_PROVINCES=5
 readonly DEFAULT_CARRIERS="ct,cu,cm"
 readonly TEMP_MARKER_NAME=".speedquality-owned"
 
-PROBE_VERSION="${SPEEDQUALITY_PROBE_VERSION:-$DEFAULT_PROBE_VERSION}"
-if [[ "$PROBE_VERSION" == "$PROBE_VERSION_PLACEHOLDER" ]]; then
+PROBE_VERSION_EXPLICIT=0
+if [[ -n "${SPEEDQUALITY_PROBE_VERSION:-}" ]]; then
+  PROBE_VERSION="$SPEEDQUALITY_PROBE_VERSION"
+  PROBE_VERSION_EXPLICIT=1
+elif [[ "$DEFAULT_PROBE_VERSION" != "$PROBE_VERSION_PLACEHOLDER" ]]; then
+  PROBE_VERSION="$DEFAULT_PROBE_VERSION"
+  PROBE_VERSION_EXPLICIT=1
+else
   PROBE_VERSION="$FALLBACK_PROBE_VERSION"
 fi
 NODEQUALITY_API="${SPEEDQUALITY_NODEQUALITY_API:-$DEFAULT_NODEQUALITY_API}"
@@ -1634,8 +1640,21 @@ resolve_expected_sha256() {
   fi
 }
 
+detect_platform_probe_version() {
+  local detected=""
+  validate_https_url "$REPORT_BASE" || return 1
+  detected=$(
+    curl --proto '=https' --tlsv1.2 -fsSL --connect-timeout 5 --max-time 10 \
+      "${REPORT_BASE%/}/run" 2>/dev/null \
+      | awk '{ gsub(/\r/, "") } /^readonly DEFAULT_PROBE_VERSION="v[0-9]+\.[0-9]+\.[0-9]+"$/ { if (!found) { gsub(/^readonly DEFAULT_PROBE_VERSION="|"$/, ""); print; found=1 } }'
+  ) || true
+  [[ "$detected" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  printf '%s\n' "$detected"
+}
+
 resolve_probe_binary() {
   local supplied="${SPEEDQUALITY_PROBE_BIN:-}"
+  local detected_version=""
   local arch
   local asset
   local expected
@@ -1649,11 +1668,20 @@ resolve_probe_binary() {
   fi
 
   command -v curl >/dev/null 2>&1 || die "缺少 curl"
-  [[ "$PROBE_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "探测器版本不合法: $PROBE_VERSION"
   if [[ -z "$PROBE_BASE" ]]; then
     [[ "$REPORT_BASE" != "$REPORT_BASE_PLACEHOLDER" ]] \
       || die "当前脚本没有配置 SpeedQuality 服务地址"
+    if ((PROBE_VERSION_EXPLICIT == 0)); then
+      detected_version=$(detect_platform_probe_version || true)
+      if [[ -n "$detected_version" && "$detected_version" != "$PROBE_VERSION" ]]; then
+        info "检测到平台当前探测器版本: $detected_version"
+        PROBE_VERSION="$detected_version"
+      fi
+    fi
+    [[ "$PROBE_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "探测器版本不合法: $PROBE_VERSION"
     PROBE_BASE="${REPORT_BASE%/}/bin/${PROBE_VERSION}"
+  else
+    [[ "$PROBE_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "探测器版本不合法: $PROBE_VERSION"
   fi
   validate_https_url "$PROBE_BASE" || die "探测器下载地址无效"
 

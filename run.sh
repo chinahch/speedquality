@@ -5,6 +5,7 @@ set -Eeuo pipefail
 readonly SPEEDQUALITY_VERSION="1.7.3"
 # Keep direct GitHub runs in sync with the signed release and deployed platform.
 readonly FALLBACK_PROBE_VERSION="v1.7.3"
+readonly FALLBACK_GITHUB_RELEASE_BASE="https://github.com/rtw1248/speedquality/releases/download"
 readonly DEFAULT_PROBE_VERSION="__SPEEDQUALITY_PROBE_VERSION__"
 readonly PROBE_VERSION_PLACEHOLDER="__SPEEDQUALITY_""PROBE_VERSION__"
 readonly DEFAULT_NQ_BINDING_ENABLED="__SPEEDQUALITY_NQ_BINDING_ENABLED__"
@@ -43,6 +44,10 @@ if [[ "$REPORT_BASE" == "$REPORT_BASE_PLACEHOLDER" ]]; then
   REPORT_BASE="https://sq.yolo2.cc"
 fi
 PROBE_BASE="${SPEEDQUALITY_PROBE_BASE:-}"
+PROBE_BASE_EXPLICIT=0
+if [[ -n "$PROBE_BASE" ]]; then
+  PROBE_BASE_EXPLICIT=1
+fi
 
 NODEQUALITY_URL=""
 SQ_REPORT_URL=""
@@ -1620,9 +1625,19 @@ release_sha256() {
   local asset="$1"
   local sums_file="$TEMP_DIR/sha256sums.txt"
   local expected
+  local fallback_base="${FALLBACK_GITHUB_RELEASE_BASE%/}/${PROBE_VERSION}"
 
-  download_file "${PROBE_BASE%/}/checksums.txt" "$sums_file" "校验文件下载失败（$PROBE_VERSION）" \
-    || die "无法下载 ${PROBE_VERSION} 的校验文件"
+  if ! download_file "${PROBE_BASE%/}/checksums.txt" "$sums_file" "校验文件下载失败（$PROBE_VERSION）"; then
+    if ((PROBE_BASE_EXPLICIT == 0)) && [[ "${PROBE_BASE%/}" != "$fallback_base" ]]; then
+      warn "主下载源暂不可用，自动切换到 GitHub Releases 下载校验文件（$PROBE_VERSION）"
+      PROBE_BASE="$fallback_base"
+      : > "$TEMP_DIR/.probe-fallback"
+      download_file "${PROBE_BASE%/}/checksums.txt" "$sums_file" "校验文件下载失败（$PROBE_VERSION）" \
+        || die "无法下载 ${PROBE_VERSION} 的校验文件"
+    else
+      die "无法下载 ${PROBE_VERSION} 的校验文件"
+    fi
+  fi
   expected=$(awk -v asset="$asset" '$2 == asset || $2 == "*" asset { print $1; exit }' "$sums_file")
   [[ "$expected" =~ ^[A-Fa-f0-9]{64}$ ]] || die "校验文件中没有找到 $asset"
   printf '%s\n' "${expected,,}"
@@ -1688,9 +1703,21 @@ resolve_probe_binary() {
   arch=$(platform_arch) || return $?
   asset="sqprobe-linux-${arch}"
   expected=$(resolve_expected_sha256 "$asset") || return $?
+  if [[ -f "$TEMP_DIR/.probe-fallback" ]]; then
+    PROBE_BASE="${FALLBACK_GITHUB_RELEASE_BASE%/}/${PROBE_VERSION}"
+  fi
   staged="$TEMP_DIR/$asset"
-  download_file "${PROBE_BASE%/}/${asset}" "$staged" "测速程序下载失败（$PROBE_VERSION/$arch）" \
-    || die "测速程序下载失败"
+  if ! download_file "${PROBE_BASE%/}/${asset}" "$staged" "测速程序下载失败（$PROBE_VERSION/$arch）"; then
+    local fallback_base="${FALLBACK_GITHUB_RELEASE_BASE%/}/${PROBE_VERSION}"
+    if ((PROBE_BASE_EXPLICIT == 0)) && [[ "${PROBE_BASE%/}" != "$fallback_base" ]]; then
+      warn "主下载源暂不可用，自动切换到 GitHub Releases 下载测速程序（$PROBE_VERSION/$arch）"
+      PROBE_BASE="$fallback_base"
+      download_file "${PROBE_BASE%/}/${asset}" "$staged" "测速程序下载失败（$PROBE_VERSION/$arch）" \
+        || die "测速程序下载失败"
+    else
+      die "测速程序下载失败"
+    fi
+  fi
   actual=$(sha256_file "$staged") || return $?
   [[ "${actual,,}" == "$expected" ]] \
     || die "测速程序 SHA-256 校验失败，测速尚未开始（期望 $expected，实际 ${actual,,}）"
